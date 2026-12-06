@@ -1,0 +1,867 @@
+--[[
+	RETRO 2016 LOOK v3
+	Client-side only: changes what YOU see, nothing for anyone else.
+	Turn parts on/off in SETTINGS.
+
+	Roblox locks three things no script can change: the Roblox logo button,
+	the menu + mic pill next to it, and the Esc menu. Everything else here goes 2016.
+]]
+
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local StarterGui = game:GetService("StarterGui")
+local GuiService = game:GetService("GuiService")
+local UserInputService = game:GetService("UserInputService")
+local TextChatService = game:GetService("TextChatService")
+local MaterialService = game:GetService("MaterialService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local SETTINGS = {
+	HideModernTopbar = true,      -- hides Roblox's modern top bar icons it's allowed to (also hides the mic button)
+	RetroTopbar = true,           -- dark see-through 2016 bar across the top
+	MatchRobloxBarHeight = true,  -- true: bar is as tall as Roblox's buttons so they sit inside it. false: exact 2016 36px
+	RetroLighting = true,         -- flat 2016 daylight, no bloom/atmosphere, locked so the game can't change it back
+	ClassicSky = true,            -- the old default Roblox sky
+	LegacyMaterials = true,       -- old material textures (may be blocked by Roblox; harmless if so)
+	PlasticWorld = true,          -- turns the map's parts into plastic (sand/rock/etc -> plastic)
+	StudSurfaces = true,          -- studs on top / inlets on bottom of plastic blocks
+	RetroHealthBar = true,        -- name + green health bar in the top bar
+	RetroLeaderboard = true,      -- old player list (Tab toggles)
+	RetroChat = true,             -- 2016-style chat box top-left ("/" to chat)
+	RetroBubbles = true,          -- white classic chat bubbles
+	RetroFonts = true,            -- Source Sans on all UI, including signs in the world
+	RemoveRoundedCorners = true,  -- 2016 UI was square
+	RetroHotbar = true,           -- old square tool slots (keys 1-0)
+	RetroCursor = true,           -- classic arrow cursor
+}
+
+local FONT, FONT_BOLD = Enum.Font.SourceSans, Enum.Font.SourceSansBold
+local WHITE, BLACK = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
+
+-- 2016 bar height was 36. Optionally match Roblox's own top bar so its buttons sit inside ours.
+local BAR_H = 36
+if SETTINGS.MatchRobloxBarHeight then
+	task.wait(1) -- let Roblox's top bar load first
+	pcall(function()
+		local inset = GuiService.TopbarInset
+		if inset and inset.Height > 0 then
+			BAR_H = math.floor(inset.Height)
+		end
+	end)
+end
+
+---------------------------------------------------------------------
+-- Helpers
+---------------------------------------------------------------------
+
+local function make(className, props, parent)
+	local obj = Instance.new(className)
+	for k, v in pairs(props) do
+		obj[k] = v
+	end
+	obj.Parent = parent
+	return obj
+end
+
+local function trySet(obj, prop, value)
+	return pcall(function()
+		obj[prop] = value
+	end)
+end
+
+local function escape(s)
+	return (s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;"):gsub("'", "&apos;"))
+end
+
+local function hex(c)
+	return string.format("#%02X%02X%02X", math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5))
+end
+
+-- remove a previous run of this script
+for _, name in ipairs({ "Retro2016", "Retro2016Bar" }) do
+	local old = playerGui:FindFirstChild(name)
+	if old then
+		old:Destroy()
+	end
+end
+
+-- chat, player list, hotbar: on top of everything
+local gui = make("ScreenGui", {
+	Name = "Retro2016",
+	ResetOnSpawn = false,
+	IgnoreGuiInset = true,
+	DisplayOrder = 100,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, playerGui)
+
+-- the top bar sits UNDER the game's own UI, so the game's buttons stay bright on top of it
+local barGui = make("ScreenGui", {
+	Name = "Retro2016Bar",
+	ResetOnSpawn = false,
+	IgnoreGuiInset = true,
+	DisplayOrder = -10,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, playerGui)
+
+---------------------------------------------------------------------
+-- 1. Roblox's own UI: hide what we replace, keep it hidden
+---------------------------------------------------------------------
+
+local KEEP = {
+	[Enum.CoreGuiType.Chat] = not SETTINGS.RetroChat,
+	[Enum.CoreGuiType.PlayerList] = not SETTINGS.RetroLeaderboard,
+	[Enum.CoreGuiType.Health] = not SETTINGS.RetroHealthBar,
+	[Enum.CoreGuiType.Backpack] = not SETTINGS.RetroHotbar,
+}
+
+local function hideExtra(name)
+	pcall(function()
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType[name], false)
+	end)
+end
+
+task.spawn(function()
+	while gui.Parent do
+		for coreType, keep in pairs(KEEP) do
+			pcall(function()
+				if StarterGui:GetCoreGuiEnabled(coreType) ~= keep then
+					StarterGui:SetCoreGuiEnabled(coreType, keep)
+				end
+			end)
+		end
+		hideExtra("EmotesMenu")
+		hideExtra("SelfView")
+		hideExtra("Captures")
+		if SETTINGS.HideModernTopbar then
+			pcall(StarterGui.SetCore, StarterGui, "TopbarEnabled", false)
+		end
+		task.wait(2)
+	end
+end)
+
+---------------------------------------------------------------------
+-- 2. Lighting, sky, materials
+---------------------------------------------------------------------
+
+local function applyLighting()
+	local sky
+	if SETTINGS.ClassicSky then
+		sky = Instance.new("Sky")
+		sky.Name = "Retro2016Sky"
+		for _, face in ipairs({ "Bk", "Dn", "Ft", "Lf", "Rt", "Up" }) do
+			sky["Skybox" .. face] = "rbxasset://textures/sky/sky512_" .. face:lower() .. ".tex"
+		end
+		trySet(sky, "SunAngularSize", 21)
+		trySet(sky, "MoonAngularSize", 11)
+	end
+
+	local function handle(obj)
+		if obj:IsA("PostEffect") then
+			obj.Enabled = false
+			obj:GetPropertyChangedSignal("Enabled"):Connect(function()
+				if obj.Enabled then
+					obj.Enabled = false
+				end
+			end)
+		elseif obj:IsA("Atmosphere") then
+			task.defer(obj.Destroy, obj)
+		elseif sky and obj:IsA("Sky") and obj ~= sky then
+			task.defer(obj.Destroy, obj)
+		end
+	end
+	for _, obj in ipairs(Lighting:GetChildren()) do
+		handle(obj)
+	end
+	Lighting.ChildAdded:Connect(handle)
+	if sky then
+		sky.Parent = Lighting
+	end
+
+	-- classic values, put back whenever the game changes them
+	local LOCK = {
+		Ambient = Color3.fromRGB(0, 0, 0),
+		OutdoorAmbient = Color3.fromRGB(127, 127, 127),
+		Brightness = 1,
+		ClockTime = 14,
+		ColorShift_Top = BLACK,
+		ColorShift_Bottom = BLACK,
+		ExposureCompensation = 0,
+		FogEnd = 100000,
+		GlobalShadows = true,
+		EnvironmentDiffuseScale = 0,
+		EnvironmentSpecularScale = 0,
+	}
+	for prop, value in pairs(LOCK) do
+		trySet(Lighting, prop, value)
+		pcall(function()
+			Lighting:GetPropertyChangedSignal(prop):Connect(function()
+				if Lighting[prop] ~= value then
+					trySet(Lighting, prop, value)
+				end
+			end)
+		end)
+	end
+
+	-- these are often blocked by Roblox; if so nothing happens
+	trySet(Lighting, "Technology", Enum.Technology.Voxel)
+	trySet(Lighting, "Outlines", true) -- 2016 part outlines (old property, may do nothing now)
+	if SETTINGS.LegacyMaterials then
+		trySet(MaterialService, "Use2022Materials", false)
+	end
+
+	local terrain = workspace:FindFirstChildOfClass("Terrain")
+	if terrain then
+		trySet(terrain, "Decoration", false)
+		local clouds = terrain:FindFirstChildOfClass("Clouds")
+		if clouds then
+			clouds.Enabled = false
+		end
+	end
+end
+
+---------------------------------------------------------------------
+-- 3. Plastic world + studs
+---------------------------------------------------------------------
+
+local KEEP_MATERIAL = {
+	[Enum.Material.Plastic] = true,
+	[Enum.Material.SmoothPlastic] = true,
+	[Enum.Material.Neon] = true,
+	[Enum.Material.Glass] = true,
+	[Enum.Material.ForceField] = true,
+}
+
+local function isCharacterPart(part)
+	local model = part:FindFirstAncestorWhichIsA("Model")
+	while model do
+		if model:FindFirstChildOfClass("Humanoid") then
+			return true
+		end
+		model = model:FindFirstAncestorWhichIsA("Model")
+	end
+	return false
+end
+
+local function studify(obj)
+	if not obj:IsA("BasePart") or obj:IsA("Terrain") or isCharacterPart(obj) then
+		return
+	end
+	if SETTINGS.PlasticWorld and not KEEP_MATERIAL[obj.Material] then
+		obj.Material = Enum.Material.Plastic
+	end
+	if SETTINGS.StudSurfaces and obj.ClassName == "Part" and obj.Shape == Enum.PartType.Block
+		and obj.Material == Enum.Material.Plastic then
+		obj.TopSurface = Enum.SurfaceType.Studs
+		obj.BottomSurface = Enum.SurfaceType.Inlet
+	end
+end
+
+local function applyWorld()
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		studify(obj)
+	end
+	workspace.DescendantAdded:Connect(studify)
+end
+
+---------------------------------------------------------------------
+-- 4. Top bar + health bar
+---------------------------------------------------------------------
+
+local topbar = make("Frame", {
+	Name = "Topbar",
+	Size = UDim2.new(1, 0, 0, BAR_H),
+	BackgroundColor3 = BLACK,
+	BackgroundTransparency = SETTINGS.RetroTopbar and 0.5 or 1,
+	BorderSizePixel = 0,
+}, barGui)
+
+local function buildHealthBar()
+	local holder = make("Frame", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, SETTINGS.HideModernTopbar and -10 or -70, 0.5, 0),
+		Size = UDim2.new(0, 270, 0, 22),
+		BackgroundTransparency = 1,
+	}, topbar)
+	make("TextLabel", {
+		Size = UDim2.new(0, 110, 1, 0),
+		BackgroundTransparency = 1,
+		Text = player.Name,
+		Font = FONT_BOLD,
+		TextSize = 18,
+		TextColor3 = WHITE,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, holder)
+	local back = make("Frame", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0),
+		Size = UDim2.new(0, 150, 0, 10),
+		BackgroundColor3 = Color3.fromRGB(64, 64, 64),
+		BorderSizePixel = 0,
+	}, holder)
+	local fill = make("Frame", {
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundColor3 = Color3.fromRGB(27, 252, 107),
+		BorderSizePixel = 0,
+	}, back)
+
+	local LOW, FULL = Color3.fromRGB(255, 28, 0), Color3.fromRGB(27, 252, 107)
+	local function hook(character)
+		local humanoid = character:WaitForChild("Humanoid", 10)
+		if not humanoid then
+			return
+		end
+		local function update()
+			local pct = math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1)
+			fill.Size = UDim2.new(pct, 0, 1, 0)
+			fill.BackgroundColor3 = LOW:Lerp(FULL, pct)
+		end
+		update()
+		humanoid.HealthChanged:Connect(update)
+		humanoid:GetPropertyChangedSignal("MaxHealth"):Connect(update)
+	end
+	if player.Character then
+		task.spawn(hook, player.Character)
+	end
+	player.CharacterAdded:Connect(hook)
+end
+
+---------------------------------------------------------------------
+-- 5. Chat (2016 style, top-left)
+---------------------------------------------------------------------
+
+local NAME_COLORS = {
+	Color3.new(253 / 255, 41 / 255, 67 / 255),
+	Color3.new(1 / 255, 162 / 255, 255 / 255),
+	Color3.new(2 / 255, 184 / 255, 87 / 255),
+	BrickColor.new("Bright violet").Color,
+	BrickColor.new("Bright orange").Color,
+	BrickColor.new("Bright yellow").Color,
+	BrickColor.new("Light reddish violet").Color,
+	BrickColor.new("Brick yellow").Color,
+}
+
+-- the classic name colour formula from the old chat
+local function nameColor(name)
+	local value = 0
+	for i = 1, #name do
+		local c = string.byte(name, i)
+		local reverseIndex = #name - i + 1
+		if #name % 2 == 1 then
+			reverseIndex -= 1
+		end
+		if reverseIndex % 4 >= 2 then
+			c = -c
+		end
+		value += c
+	end
+	return NAME_COLORS[(value % #NAME_COLORS) + 1]
+end
+
+local function buildChat()
+	if TextChatService.ChatVersion ~= Enum.ChatVersion.TextChatService then
+		KEEP[Enum.CoreGuiType.Chat] = true -- old chat system: leave Roblox's chat on
+		return
+	end
+
+	local windowCfg = TextChatService:FindFirstChildOfClass("ChatWindowConfiguration")
+	local inputCfg = TextChatService:FindFirstChildOfClass("ChatInputBarConfiguration")
+	if windowCfg then
+		trySet(windowCfg, "Enabled", false)
+	end
+	if inputCfg then
+		trySet(inputCfg, "Enabled", false)
+	end
+
+	local holder = make("Frame", {
+		Name = "Chat",
+		Position = UDim2.new(0, 4, 0, BAR_H + 4),
+		Size = UDim2.new(0, 420, 0, 228),
+		BackgroundTransparency = 1,
+	}, gui)
+	local log = make("Frame", {
+		Size = UDim2.new(1, 0, 0, 192),
+		BackgroundColor3 = BLACK,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+	}, holder)
+	make("UIListLayout", {
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		VerticalAlignment = Enum.VerticalAlignment.Bottom,
+	}, log)
+	make("UIPadding", {
+		PaddingLeft = UDim.new(0, 6),
+		PaddingRight = UDim.new(0, 6),
+		PaddingBottom = UDim.new(0, 2),
+	}, log)
+
+	local bar = make("Frame", {
+		Position = UDim2.new(0, 0, 0, 196),
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundColor3 = BLACK,
+		BackgroundTransparency = 0.6,
+		BorderSizePixel = 0,
+	}, holder)
+	local box = make("TextBox", {
+		Position = UDim2.new(0, 6, 0, 0),
+		Size = UDim2.new(1, -12, 1, 0),
+		BackgroundTransparency = 1,
+		ClearTextOnFocus = false,
+		Text = "",
+		PlaceholderText = 'To chat click here or press "/" key',
+		PlaceholderColor3 = Color3.fromRGB(200, 200, 200),
+		TextColor3 = WHITE,
+		Font = FONT_BOLD,
+		TextSize = 18,
+		TextStrokeTransparency = 0.75,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, bar)
+
+	holder.MouseEnter:Connect(function()
+		log.BackgroundTransparency = 0.7
+	end)
+	holder.MouseLeave:Connect(function()
+		log.BackgroundTransparency = 1
+	end)
+
+	local count = 0
+	local function addLine(name, color, text, raw)
+		count += 1
+		local body = raw and text or escape(text)
+		local line = name and string.format('<font color="%s">[%s]:</font> %s', hex(color), escape(name), body) or body
+		make("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			RichText = true,
+			Text = line,
+			TextWrapped = true,
+			Font = FONT_BOLD,
+			TextSize = 18,
+			TextColor3 = name and WHITE or Color3.fromRGB(215, 215, 215),
+			TextStrokeTransparency = 0.6,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			LayoutOrder = count,
+		}, log)
+		local labels = {}
+		for _, c in ipairs(log:GetChildren()) do
+			if c:IsA("TextLabel") then
+				table.insert(labels, c)
+			end
+		end
+		if #labels > 40 then
+			table.sort(labels, function(a, b)
+				return a.LayoutOrder < b.LayoutOrder
+			end)
+			for i = 1, #labels - 40 do
+				labels[i]:Destroy()
+			end
+		end
+	end
+
+	TextChatService.MessageReceived:Connect(function(msg)
+		if msg.Text == "" then
+			return
+		end
+		local src = msg.TextSource
+		if src then
+			local p = Players:GetPlayerByUserId(src.UserId)
+			addLine(p and p.DisplayName or src.Name, nameColor(p and p.Name or src.Name), msg.Text)
+		else
+			addLine(nil, nil, msg.Text, true) -- system message
+		end
+	end)
+
+	local function channel()
+		if inputCfg and inputCfg.TargetTextChannel then
+			return inputCfg.TargetTextChannel
+		end
+		local channels = TextChatService:FindFirstChild("TextChannels")
+		return channels and channels:FindFirstChild("RBXGeneral")
+	end
+
+	box.FocusLost:Connect(function(enterPressed)
+		local text = box.Text
+		box.Text = ""
+		if enterPressed and text:match("%S") then
+			local ch = channel()
+			if ch then
+				pcall(ch.SendAsync, ch, text)
+			end
+		end
+	end)
+
+	UserInputService.InputBegan:Connect(function(input, processed)
+		if not processed and input.KeyCode == Enum.KeyCode.Slash then
+			task.defer(function()
+				box:CaptureFocus()
+				task.wait()
+				box.Text = ""
+			end)
+		end
+	end)
+
+	-- "Chat" button in the top bar, next to your name (the left side is taken by Roblox's locked buttons)
+	local btn = make("TextButton", {
+		Position = UDim2.new(1, SETTINGS.RetroHealthBar and -340 or -60, 0, 0),
+		Size = UDim2.new(0, 50, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "Chat",
+		Font = FONT_BOLD,
+		TextSize = 18,
+		TextColor3 = WHITE,
+	}, topbar)
+	btn.MouseButton1Click:Connect(function()
+		holder.Visible = not holder.Visible
+	end)
+end
+
+local function applyBubbles()
+	local bubbles = TextChatService:FindFirstChildOfClass("BubbleChatConfiguration")
+	if bubbles then
+		trySet(bubbles, "BackgroundColor3", WHITE)
+		trySet(bubbles, "BackgroundTransparency", 0)
+		trySet(bubbles, "TextColor3", BLACK)
+		trySet(bubbles, "FontFace", Font.fromEnum(FONT_BOLD))
+		trySet(bubbles, "TextSize", 18)
+		trySet(bubbles, "CornerRadius", UDim.new(0, 4))
+	end
+end
+
+---------------------------------------------------------------------
+-- 6. Leaderboard
+---------------------------------------------------------------------
+
+local function buildLeaderboard()
+	local NAME_W, STAT_W, ROW_H = 150, 70, 24
+	local board = make("Frame", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -4, 0, BAR_H + 4),
+		AutomaticSize = Enum.AutomaticSize.XY,
+		BackgroundTransparency = 1,
+	}, gui)
+	make("UIListLayout", {
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Padding = UDim.new(0, 2),
+		HorizontalAlignment = Enum.HorizontalAlignment.Right,
+	}, board)
+
+	local function getStat(p, statName)
+		local ls = p:FindFirstChild("leaderstats")
+		local v = ls and ls:FindFirstChild(statName)
+		return (v and v:IsA("ValueBase")) and v or nil
+	end
+
+	local function statNames()
+		local ref = player:FindFirstChild("leaderstats") and player
+		if not ref then
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p:FindFirstChild("leaderstats") then
+					ref = p
+					break
+				end
+			end
+		end
+		local names = {}
+		if ref then
+			for _, v in ipairs(ref.leaderstats:GetChildren()) do
+				if v:IsA("ValueBase") then
+					table.insert(names, v.Name)
+				end
+			end
+		end
+		return names
+	end
+
+	local function cell(text, width, bold, parent, order, left)
+		return make("TextLabel", {
+			Size = UDim2.new(0, width, 1, 0),
+			BackgroundTransparency = 1,
+			Text = text,
+			Font = bold and FONT_BOLD or FONT,
+			TextSize = 18,
+			TextColor3 = WHITE,
+			TextStrokeTransparency = 0.7,
+			TextXAlignment = left and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			LayoutOrder = order,
+		}, parent)
+	end
+
+	local function rebuild(names)
+		for _, c in ipairs(board:GetChildren()) do
+			if c:IsA("Frame") then
+				c:Destroy()
+			end
+		end
+		local width = NAME_W + STAT_W * #names
+		local function row(order, transparency)
+			local r = make("Frame", {
+				Size = UDim2.new(0, width, 0, ROW_H),
+				BackgroundColor3 = BLACK,
+				BackgroundTransparency = transparency,
+				BorderSizePixel = 0,
+				LayoutOrder = order,
+			}, board)
+			make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder }, r)
+			make("UIPadding", { PaddingLeft = UDim.new(0, 6) }, r)
+			return r
+		end
+
+		local header = row(0, 0.3)
+		cell("Players", NAME_W - 6, true, header, 0, true)
+		for i, s in ipairs(names) do
+			cell(s, STAT_W, true, header, i)
+		end
+
+		local list = Players:GetPlayers()
+		if names[1] then
+			table.sort(list, function(a, b)
+				local va, vb = getStat(a, names[1]), getStat(b, names[1])
+				return ((va and tonumber(va.Value)) or 0) > ((vb and tonumber(vb.Value)) or 0)
+			end)
+		else
+			table.sort(list, function(a, b)
+				return a.Name:lower() < b.Name:lower()
+			end)
+		end
+		for i, p in ipairs(list) do
+			local me = p == player
+			local r = row(i, me and 0.35 or 0.55)
+			cell(p.DisplayName, NAME_W - 6, me, r, 0, true)
+			for j, s in ipairs(names) do
+				local v = getStat(p, s)
+				cell(v and tostring(v.Value) or "-", STAT_W, false, r, j)
+			end
+		end
+	end
+
+	task.spawn(function()
+		local last = ""
+		while gui.Parent do
+			local names = statNames()
+			local parts = { table.concat(names, ",") }
+			for _, p in ipairs(Players:GetPlayers()) do
+				local s = p.Name
+				for _, n in ipairs(names) do
+					local v = getStat(p, n)
+					s ..= "|" .. (v and tostring(v.Value) or "")
+				end
+				table.insert(parts, s)
+			end
+			local snap = table.concat(parts, ";")
+			if snap ~= last then
+				last = snap
+				rebuild(names)
+			end
+			task.wait(0.5)
+		end
+	end)
+
+	UserInputService.InputBegan:Connect(function(input, processed)
+		if not processed and input.KeyCode == Enum.KeyCode.Tab then
+			board.Visible = not board.Visible
+		end
+	end)
+end
+
+---------------------------------------------------------------------
+-- 7. Fonts + square corners (screen UI and signs in the world)
+---------------------------------------------------------------------
+
+local function retroUI(obj)
+	if obj:IsDescendantOf(gui) or obj:IsDescendantOf(barGui) then
+		return
+	end
+	if SETTINGS.RetroFonts and (obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox")) then
+		local bold = obj.FontFace.Weight.Value >= Enum.FontWeight.SemiBold.Value
+		obj.Font = bold and FONT_BOLD or FONT
+	elseif SETTINGS.RemoveRoundedCorners and obj:IsA("UICorner") then
+		task.defer(obj.Destroy, obj)
+	end
+end
+
+local function applyUI()
+	for _, root in ipairs({ playerGui, workspace }) do
+		for _, obj in ipairs(root:GetDescendants()) do
+			retroUI(obj)
+		end
+		root.DescendantAdded:Connect(retroUI)
+	end
+end
+
+---------------------------------------------------------------------
+-- 8. Hotbar
+---------------------------------------------------------------------
+
+local function buildHotbar()
+	local SLOT, GAP, MAX = 60, 4, 10
+	local KEYS = {
+		Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three, Enum.KeyCode.Four, Enum.KeyCode.Five,
+		Enum.KeyCode.Six, Enum.KeyCode.Seven, Enum.KeyCode.Eight, Enum.KeyCode.Nine, Enum.KeyCode.Zero,
+	}
+	local bar = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -6),
+		Size = UDim2.new(0, 0, 0, SLOT),
+		AutomaticSize = Enum.AutomaticSize.X,
+		BackgroundTransparency = 1,
+	}, gui)
+	make("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Padding = UDim.new(0, GAP),
+	}, bar)
+
+	local order = {}
+
+	local function toggle(tool)
+		local character = player.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		if not humanoid then
+			return
+		end
+		if tool.Parent == character then
+			humanoid:UnequipTools()
+		else
+			humanoid:EquipTool(tool)
+		end
+	end
+
+	local function refresh()
+		local backpack = player:FindFirstChildOfClass("Backpack")
+		local character = player.Character
+		local kept = {}
+		for _, tool in ipairs(order) do
+			if tool.Parent and (tool.Parent == backpack or tool.Parent == character) then
+				table.insert(kept, tool)
+			end
+		end
+		order = kept
+		local function add(obj)
+			if obj:IsA("Tool") and not table.find(order, obj) then
+				table.insert(order, obj)
+			end
+		end
+		if backpack then
+			for _, o in ipairs(backpack:GetChildren()) do
+				add(o)
+			end
+		end
+		if character then
+			for _, o in ipairs(character:GetChildren()) do
+				add(o)
+			end
+		end
+
+		for _, c in ipairs(bar:GetChildren()) do
+			if c:IsA("TextButton") then
+				c:Destroy()
+			end
+		end
+		for i = 1, math.min(#order, MAX) do
+			local tool = order[i]
+			local slot = make("TextButton", {
+				Size = UDim2.new(0, SLOT, 0, SLOT),
+				BackgroundColor3 = BLACK,
+				BackgroundTransparency = 0.5,
+				BorderSizePixel = 0,
+				AutoButtonColor = false,
+				Text = "",
+				LayoutOrder = i,
+			}, bar)
+			if tool.Parent == character then
+				make("UIStroke", { Color = WHITE, Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, slot)
+			end
+			make("TextLabel", {
+				Position = UDim2.new(0, 4, 0, 2),
+				Size = UDim2.new(0, 14, 0, 14),
+				BackgroundTransparency = 1,
+				Text = tostring(i % 10),
+				Font = FONT_BOLD,
+				TextSize = 16,
+				TextColor3 = WHITE,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				ZIndex = 2,
+			}, slot)
+			if tool.TextureId ~= "" then
+				make("ImageLabel", {
+					AnchorPoint = Vector2.new(0.5, 0.5),
+					Position = UDim2.new(0.5, 0, 0.5, 0),
+					Size = UDim2.new(0.8, 0, 0.8, 0),
+					BackgroundTransparency = 1,
+					Image = tool.TextureId,
+				}, slot)
+			else
+				make("TextLabel", {
+					Position = UDim2.new(0, 3, 0, 14),
+					Size = UDim2.new(1, -6, 1, -16),
+					BackgroundTransparency = 1,
+					Text = tool.Name,
+					Font = FONT,
+					TextSize = 14,
+					TextWrapped = true,
+					TextColor3 = WHITE,
+				}, slot)
+			end
+			slot.MouseButton1Click:Connect(function()
+				toggle(tool)
+			end)
+		end
+	end
+
+	local pending = false
+	local function schedule()
+		if pending then
+			return
+		end
+		pending = true
+		task.defer(function()
+			pending = false
+			refresh()
+		end)
+	end
+
+	local function hook(character)
+		order = {}
+		character.ChildAdded:Connect(schedule)
+		character.ChildRemoved:Connect(schedule)
+		local backpack = player:WaitForChild("Backpack")
+		backpack.ChildAdded:Connect(schedule)
+		backpack.ChildRemoved:Connect(schedule)
+		schedule()
+	end
+	if player.Character then
+		task.spawn(hook, player.Character)
+	end
+	player.CharacterAdded:Connect(hook)
+
+	UserInputService.InputBegan:Connect(function(input, processed)
+		if processed then
+			return
+		end
+		local i = table.find(KEYS, input.KeyCode)
+		if i and order[i] then
+			toggle(order[i])
+		end
+	end)
+end
+
+---------------------------------------------------------------------
+-- Run
+---------------------------------------------------------------------
+
+if SETTINGS.RetroLighting then applyLighting() end
+if SETTINGS.PlasticWorld or SETTINGS.StudSurfaces then task.spawn(applyWorld) end
+if SETTINGS.RetroHealthBar then task.spawn(buildHealthBar) end
+if SETTINGS.RetroChat then task.spawn(buildChat) end
+if SETTINGS.RetroBubbles then task.spawn(applyBubbles) end
+if SETTINGS.RetroLeaderboard then task.spawn(buildLeaderboard) end
+if SETTINGS.RetroFonts or SETTINGS.RemoveRoundedCorners then task.spawn(applyUI) end
+if SETTINGS.RetroHotbar then task.spawn(buildHotbar) end
+if SETTINGS.RetroCursor then
+	player:GetMouse().Icon = "rbxasset://textures/ArrowCursor.png"
+end
